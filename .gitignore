@@ -1,0 +1,23 @@
+.DS_Store
+Thumbs.db
+*.swp
+*~
+.env
+.env.*
+*.pem
+*.key
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+dist/
+build/
+*.egg-info/
+
+# Local runtime state
+var/
