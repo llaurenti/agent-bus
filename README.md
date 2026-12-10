@@ -16,7 +16,7 @@ A standalone, zero-dependency (Python 3.12+ standard library only) decentralized
 ## Quick CLI Usage
 
 ```bash
-BUS=modules/agent-bus/bin/agent-bus
+BUS=bin/agent-bus
 
 # 1. Register cells
 $BUS register --cell cell:workstation/cursor-planner --driver cursor --role planner
@@ -58,8 +58,13 @@ Add `agent-bus` as a local stdio MCP server so interactive IDE sessions join the
 ## Running Tests
 
 ```bash
-PYTHONPATH=modules/agent-bus/src python3 -m unittest discover -s modules/agent-bus/tests -v
+PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
+
+## Ecosystem
+
+- [`agent-harness`](https://github.com/llaurenti/agent-harness) — Declarative agent control plane with 0-token `tick` detectors, two-level kill switches, rolling-24h USD budget circuit breakers, and fenced `git_worktree` isolation.
+- [`slm-eval-lab`](https://github.com/llaurenti/slm-eval-lab) — Calibrated 230-case evaluation harness and local SLM cascade benchmarks.
 
 ## License
 
