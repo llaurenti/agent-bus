@@ -19,3 +19,13 @@ where = ["src"]
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
+
+[tool.invariants]
+max_module_lines = 500
+driving_adapters = ["mcp_stdio"]
+secret_scan_ignore = ["tests/test_domain_and_routing.py"]
+
+[tool.invariants.line_ratchet]
+"src/agent_bus/services.py" = 607
+"src/agent_bus/adapters/mcp_stdio.py" = 567
+"src/agent_bus/adapters/sqlite_wal.py" = 982
