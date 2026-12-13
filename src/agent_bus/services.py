@@ -6,6 +6,8 @@ from collections.abc import Mapping, Sequence
 from datetime import timedelta
 
 from agent_bus.domain import (
+    DEFAULT_PING_PONG_MIN_UNIQUE,
+    DEFAULT_PING_PONG_WINDOW,
     DEFAULT_TTL_HOPS,
     MAX_PAYLOAD_SUMMARY_CHARS,
     MAX_TTL_HOPS,
@@ -24,14 +26,17 @@ from agent_bus.domain import (
     LeaseRecord,
     ParentNotFoundError,
     PayloadTooLargeError,
+    PingPongLoopError,
     TelemetrySpec,
     TraceReport,
     TtlExhaustedError,
     ValidationError,
+    detect_ping_pong,
     format_utc_iso,
     parse_actor_id,
     parse_destination,
     validate_capability,
+    validate_ping_pong_config,
     validate_resource,
     validate_topic_filter,
 )
@@ -68,13 +73,18 @@ class BusService:
         sanitizer: SanitizerPort,
         clock: ClockPort,
         id_gen: IdGenPort,
+        ping_pong_window: int = DEFAULT_PING_PONG_WINDOW,
+        ping_pong_min_unique: int = DEFAULT_PING_PONG_MIN_UNIQUE,
     ) -> None:
+        validate_ping_pong_config(ping_pong_window, ping_pong_min_unique)
         self._bus = bus
         self._discovery = discovery
         self._leases = leases
         self._sanitizer = sanitizer
         self._clock = clock
         self._id_gen = id_gen
+        self._ping_pong_window = ping_pong_window
+        self._ping_pong_min_unique = ping_pong_min_unique
 
     # ---- Service Discovery ----
 
@@ -362,8 +372,8 @@ class BusService:
 
         env_id = self._id_gen.new_id("env")
 
-        if effective_ttl <= 0:
-            dead_env = Envelope(
+        def _make_env(ttl: int, status: DeliveryStatus, dlq_reason: str = "") -> Envelope:
+            return Envelope(
                 seq_id=0,
                 id=env_id,
                 trace_id=resolved_trace,
@@ -372,25 +382,27 @@ class BusService:
                 from_actor=sender,
                 to=dest.raw,
                 kind=kind,
-                ttl_hops=0,
+                ttl_hops=ttl,
                 payload_summary=scrubbed_summary,
                 context_uris=tuple(validated_uris),
                 budget=resolved_budget,
                 telemetry=scrubbed_telemetry,
                 fencing_resource=norm_fence_res,
                 fencing_epoch=fencing_epoch,
-                status="dead_letter",
+                status=status,
                 attempt_count=0,
                 max_attempts=max_attempts,
-                dead_letter_reason="ttl_exhausted",
+                dead_letter_reason=dlq_reason,
             )
-            saved_dead = self._bus.append_envelope(dead_env)
+
+        if effective_ttl <= 0:
+            saved_dead = self._bus.append_envelope(_make_env(0, "dead_letter", "ttl_exhausted"))
             raise TtlExhaustedError(
                 f"Envelope {saved_dead.id} dead-lettered: ttl_hops exhausted on trace {resolved_trace}.",
                 envelope=saved_dead,
             )
 
-        # Trace-level budget conservation check
+        # Trace-level budget conservation & causal ping-pong loop checks
         existing_trace = self._bus.get_trace(resolved_trace)
         root_budget_usd = 0.0
         if existing_trace:
@@ -404,55 +416,28 @@ class BusService:
             cumulative_cost = sum(e.telemetry.cost_usd for e in existing_trace) + scrubbed_telemetry.cost_usd
             if cumulative_cost > root_budget_usd + 1e-9:
                 reason = f"trace_budget_exceeded ({cumulative_cost:.6f} > {root_budget_usd:.6f})"
-                dead_env = Envelope(
-                    seq_id=0,
-                    id=env_id,
-                    trace_id=resolved_trace,
-                    parent_id=resolved_parent,
-                    timestamp_utc=now_iso,
-                    from_actor=sender,
-                    to=dest.raw,
-                    kind=kind,
-                    ttl_hops=effective_ttl,
-                    payload_summary=scrubbed_summary,
-                    context_uris=tuple(validated_uris),
-                    budget=resolved_budget,
-                    telemetry=scrubbed_telemetry,
-                    fencing_resource=norm_fence_res,
-                    fencing_epoch=fencing_epoch,
-                    status="dead_letter",
-                    attempt_count=0,
-                    max_attempts=max_attempts,
-                    dead_letter_reason=reason,
-                )
-                saved_dead = self._bus.append_envelope(dead_env)
+                saved_dead = self._bus.append_envelope(_make_env(effective_ttl, "dead_letter", reason))
                 raise BudgetExceededError(
                     f"Envelope {saved_dead.id} dead-lettered: {reason}.",
                     envelope=saved_dead,
                 )
 
-        initial_status: DeliveryStatus = "topic" if dest.scheme == "topic" else "ready"
-        env = Envelope(
-            seq_id=0,
-            id=env_id,
-            trace_id=resolved_trace,
+        ping_pong_reason = detect_ping_pong(
+            trace_envelopes=existing_trace,
             parent_id=resolved_parent,
-            timestamp_utc=now_iso,
-            from_actor=sender,
-            to=dest.raw,
-            kind=kind,
-            ttl_hops=effective_ttl,
-            payload_summary=scrubbed_summary,
-            context_uris=tuple(validated_uris),
-            budget=resolved_budget,
-            telemetry=scrubbed_telemetry,
-            fencing_resource=norm_fence_res,
-            fencing_epoch=fencing_epoch,
-            status=initial_status,
-            attempt_count=0,
-            max_attempts=max_attempts,
+            candidate_to=dest.raw,
+            window=self._ping_pong_window,
+            min_unique=self._ping_pong_min_unique,
         )
-        return self._bus.append_envelope(env)
+        if ping_pong_reason is not None:
+            saved_dead = self._bus.append_envelope(_make_env(effective_ttl, "dead_letter", ping_pong_reason))
+            raise PingPongLoopError(
+                f"Envelope {saved_dead.id} dead-lettered: {ping_pong_reason}.",
+                envelope=saved_dead,
+            )
+
+        initial_status: DeliveryStatus = "topic" if dest.scheme == "topic" else "ready"
+        return self._bus.append_envelope(_make_env(effective_ttl, initial_status))
 
     def claim(
         self,

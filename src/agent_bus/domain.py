@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Literal
@@ -39,6 +40,8 @@ VALID_LEASE_MODES: frozenset[str] = frozenset({"READ", "WRITE", "SLOT"})
 MAX_PAYLOAD_SUMMARY_CHARS = 4000
 MAX_TTL_HOPS = 32
 DEFAULT_TTL_HOPS = 8
+DEFAULT_PING_PONG_WINDOW = 6
+DEFAULT_PING_PONG_MIN_UNIQUE = 3
 
 _TOKEN_RE = re.compile(r"\A[a-z0-9][a-z0-9._-]{0,63}\Z")
 _TOPIC_RE = re.compile(r"\A[a-z0-9][a-z0-9._-]{0,95}\Z")
@@ -104,6 +107,14 @@ class TtlExhaustedError(BusError):
 
 class BudgetExceededError(BusError):
     """Raised fail-closed when cumulative trace spend exceeds root max_cost_usd."""
+
+    def __init__(self, message: str, *, envelope: Envelope | None = None) -> None:
+        super().__init__(message)
+        self.envelope = envelope
+
+
+class PingPongLoopError(BusError):
+    """Raised fail-closed when a causal lineage cycles across too few destinations."""
 
     def __init__(self, message: str, *, envelope: Envelope | None = None) -> None:
         super().__init__(message)
@@ -363,3 +374,63 @@ class TraceReport:
     max_cost_usd: float
     actors: tuple[str, ...]
     dead_letters: int
+
+
+def validate_ping_pong_config(window: int, min_unique: int) -> None:
+    """Validate causal ping-pong detection bounds (window=0 disables detection)."""
+    if isinstance(window, bool) or window < 0:
+        raise ValidationError("ping_pong_window must be 0 (disabled) or an integer >= 2.")
+    if window == 0:
+        return
+    if window < 2:
+        raise ValidationError("ping_pong_window must be 0 (disabled) or an integer >= 2.")
+    if isinstance(min_unique, bool) or min_unique < 2 or min_unique > window:
+        raise ValidationError(
+            f"ping_pong_min_unique must be an integer between 2 and ping_pong_window ({window})."
+        )
+
+
+def detect_ping_pong(
+    *,
+    trace_envelopes: Sequence[Envelope],
+    parent_id: str | None,
+    candidate_to: str,
+    window: int = DEFAULT_PING_PONG_WINDOW,
+    min_unique: int = DEFAULT_PING_PONG_MIN_UNIQUE,
+) -> str | None:
+    """Return a dead-letter reason if appending candidate_to forms a ping-pong loop.
+
+    Walks strictly along the causal ancestor chain (parent_id -> ... -> root) so
+    parallel sibling branches in the same trace do not interfere. Topic broadcasts
+    (to='topic:*') are passive pub/sub events and are excluded from handoff detection.
+    """
+    validate_ping_pong_config(window, min_unique)
+    if window == 0 or parent_id is None or candidate_to.startswith("topic:"):
+        return None
+
+    by_id = {env.id: env for env in trace_envelopes}
+    recent_destinations: list[str] = [candidate_to]
+    visited: set[str] = set()
+    cursor: str | None = parent_id
+
+    while cursor is not None and len(recent_destinations) < window:
+        if cursor in visited:
+            break
+        visited.add(cursor)
+        ancestor = by_id.get(cursor)
+        if ancestor is None:
+            break
+        if not ancestor.to.startswith("topic:"):
+            recent_destinations.append(ancestor.to)
+        cursor = ancestor.parent_id
+
+    if len(recent_destinations) < window:
+        return None
+
+    unique = sorted(set(recent_destinations))
+    if len(unique) < min_unique:
+        return (
+            f"ping_pong_loop (window={window}, unique_destinations={len(unique)}<{min_unique}, "
+            f"destinations={','.join(unique)})"
+        )
+    return None

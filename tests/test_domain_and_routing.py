@@ -14,11 +14,13 @@ from agent_bus.domain import (
     ContextUri,
     ParentNotFoundError,
     PayloadTooLargeError,
+    PingPongLoopError,
     TelemetrySpec,
     TtlExhaustedError,
     ValidationError,
     parse_actor_id,
     parse_destination,
+    validate_ping_pong_config,
 )
 from fakes import make_test_service
 
@@ -286,6 +288,172 @@ class DomainAndRoutingTests(unittest.TestCase):
         self.clock.advance(seconds=121)
         with self.assertRaises(ClaimConflictError):
             self.svc.extend_claim(envelope_id=env.id, claimant="cell:ws/worker-1", lease_seconds=120)
+
+    # P1: Causal ping-pong detection dead-letters 2-role bounce (even across competing instances) before TTL runs out
+    def test_p1_causal_ping_pong_dead_letters_before_ttl_exhaustion(self) -> None:
+        e0 = self.svc.publish(
+            from_actor="cell:ws/watchdog",
+            to="role:executor",
+            kind="task",
+            payload_summary="fix lint",
+        )
+        e1 = self.svc.publish(
+            from_actor="cell:ws/exec-1",
+            to="role:verifier",
+            kind="task",
+            payload_summary="verify attempt 1",
+            parent_id=e0.id,
+        )
+        e2 = self.svc.publish(
+            from_actor="cell:ws/ver-1",
+            to="role:executor",
+            kind="task",
+            payload_summary="failed check 1",
+            parent_id=e1.id,
+        )
+        e3 = self.svc.publish(
+            from_actor="cell:ws/exec-2",  # different competing instance on same role
+            to="role:verifier",
+            kind="task",
+            payload_summary="verify attempt 2",
+            parent_id=e2.id,
+        )
+        e4 = self.svc.publish(
+            from_actor="cell:ws/ver-2",
+            to="role:executor",
+            kind="task",
+            payload_summary="failed check 2",
+            parent_id=e3.id,
+        )
+        # 5 hops so far, ttl_hops is still 4; hop 6 back to role:verifier forms window=6 with only 2 unique destinations
+        self.assertGreater(e4.ttl_hops, 1)
+        with self.assertRaises(PingPongLoopError) as pp_ctx:
+            self.svc.publish(
+                from_actor="cell:ws/exec-3",
+                to="role:verifier",
+                kind="task",
+                payload_summary="verify attempt 3",
+                parent_id=e4.id,
+            )
+        dead = pp_ctx.exception.envelope
+        assert dead is not None
+        self.assertEqual(dead.status, "dead_letter")
+        self.assertEqual(dead.ttl_hops, e4.ttl_hops - 1)
+        self.assertIn("ping_pong_loop", dead.dead_letter_reason)
+        self.assertIn("role:executor,role:verifier", dead.dead_letter_reason)
+
+        # Terminal DLQ envelope is recorded in trace and cannot be claimed
+        report = self.svc.inspect_trace(e0.trace_id)
+        self.assertEqual(report.dead_letters, 1)
+        self.assertEqual(len(report.envelopes), 6)
+        # Drain ready envelopes; dead-lettered hop 6 must never be delivered
+        claimed_ids: list[str] = []
+        while True:
+            got = self.svc.claim(claimant="cell:ws/ver-1", capabilities=["verifier"])
+            if got is None:
+                break
+            claimed_ids.append(got.id)
+        self.assertNotIn(dead.id, claimed_ids)
+
+    # P2: Escalating to a 3rd destination (e.g. human.approver) or emitting a topic broadcast breaks/bypasses ping-pong
+    def test_p2_escalation_and_topic_broadcast_do_not_false_positive(self) -> None:
+        e0 = self.svc.publish(from_actor="cell:ws/watchdog", to="role:executor", kind="task", payload_summary="s0")
+        e1 = self.svc.publish(from_actor="cell:ws/exec", to="role:verifier", kind="task", payload_summary="s1", parent_id=e0.id)
+        e2 = self.svc.publish(from_actor="cell:ws/ver", to="role:executor", kind="task", payload_summary="s2", parent_id=e1.id)
+        e3 = self.svc.publish(from_actor="cell:ws/exec", to="role:verifier", kind="task", payload_summary="s3", parent_id=e2.id)
+        e4 = self.svc.publish(from_actor="cell:ws/ver", to="role:executor", kind="task", payload_summary="s4", parent_id=e3.id)
+
+        # Topic observability event on hop 6 is exempt from handoff loop detection
+        topic_ev = self.svc.publish(
+            from_actor="cell:ws/exec",
+            to="topic:mesh.verify",
+            kind="event",
+            payload_summary="telemetry note",
+            parent_id=e4.id,
+        )
+        self.assertEqual(topic_ev.status, "topic")
+
+        # Escalating to role:human.approver introduces a 3rd unique destination -> allowed
+        escalated = self.svc.publish(
+            from_actor="cell:ws/exec",
+            to="role:human.approver",
+            kind="approval_req",
+            payload_summary="need human decision",
+            parent_id=e4.id,
+        )
+        self.assertEqual(escalated.status, "ready")
+
+    # P3: Parallel sibling fan-out under one trace_id must not trigger ping-pong; self-loop must
+    def test_p3_sibling_fanout_allowed_and_self_loop_blocked(self) -> None:
+        root = self.svc.publish(
+            from_actor="cell:ws/planner",
+            to="role:planner",
+            kind="task",
+            payload_summary="root plan",
+        )
+        # 8 parallel children all targeting role:executor under same trace_id -> not a loop
+        for i in range(8):
+            child = self.svc.publish(
+                from_actor="cell:ws/planner",
+                to="role:executor",
+                kind="task",
+                payload_summary=f"subtask {i}",
+                parent_id=root.id,
+            )
+            self.assertEqual(child.status, "ready")
+
+        # Self-loop along a single ancestor chain (cell:ws/a -> cell:ws/a x6) -> blocked
+        cur = self.svc.publish(from_actor="cell:ws/a", to="cell:ws/a", kind="task", payload_summary="self 0")
+        for i in range(1, 5):
+            cur = self.svc.publish(
+                from_actor="cell:ws/a",
+                to="cell:ws/a",
+                kind="task",
+                payload_summary=f"self {i}",
+                parent_id=cur.id,
+            )
+        with self.assertRaises(PingPongLoopError):
+            self.svc.publish(
+                from_actor="cell:ws/a",
+                to="cell:ws/a",
+                kind="task",
+                payload_summary="self 5",
+                parent_id=cur.id,
+            )
+
+    # P4: Ping-pong config validation, custom tighter window, and explicit disable (window=0)
+    def test_p4_ping_pong_config_validation_and_overrides(self) -> None:
+        for bad_w, bad_m in [(-1, 2), (1, 2), (4, 1), (4, 5), (True, 2), (4, False)]:
+            with self.assertRaises(ValidationError):
+                validate_ping_pong_config(bad_w, bad_m)
+
+        # Tighter window=4, min_unique=3 stops on hop 4
+        tight_svc, tight_store, _, _ = make_test_service(ping_pong_window=4, ping_pong_min_unique=3)
+        try:
+            a0 = tight_svc.publish(from_actor="cell:ws/w", to="role:a", kind="task", payload_summary="0")
+            a1 = tight_svc.publish(from_actor="cell:ws/a", to="role:b", kind="task", payload_summary="1", parent_id=a0.id)
+            a2 = tight_svc.publish(from_actor="cell:ws/b", to="role:a", kind="task", payload_summary="2", parent_id=a1.id)
+            with self.assertRaises(PingPongLoopError):
+                tight_svc.publish(from_actor="cell:ws/a", to="role:b", kind="task", payload_summary="3", parent_id=a2.id)
+        finally:
+            tight_store.close()
+
+        # Disabled (window=0) lets 6 alternating hops pass until TTL governs
+        off_svc, off_store, _, _ = make_test_service(ping_pong_window=0)
+        try:
+            cur = off_svc.publish(from_actor="cell:ws/w", to="role:a", kind="task", payload_summary="0")
+            for idx in range(1, 6):
+                target = "role:b" if idx % 2 else "role:a"
+                cur = off_svc.publish(
+                    from_actor="cell:ws/x",
+                    to=target,
+                    kind="task",
+                    payload_summary=str(idx),
+                    parent_id=cur.id,
+                )
+            self.assertEqual(cur.status, "ready")
+        finally:
+            off_store.close()
 
 
 if __name__ == "__main__":

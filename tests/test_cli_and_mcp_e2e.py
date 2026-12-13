@@ -414,6 +414,48 @@ class CliAndMcpE2ETests(unittest.TestCase):
         finally:
             store.close()
 
+    def test_p5_cli_ping_pong_exits_2_and_records_dead_letter_in_trace(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "bus.sqlite"
+            cur_id: str | None = None
+            trace_id: str = ""
+            destinations = ["role:executor", "role:verifier", "role:executor", "role:verifier", "role:executor"]
+            for idx, dest in enumerate(destinations):
+                argv = [
+                    "--json", "publish",
+                    "--from", f"cell:ws/actor-{idx % 2}",
+                    "--to", dest,
+                    "--kind", "task",
+                    "--summary", f"hop {idx}",
+                ]
+                if cur_id is not None:
+                    argv.extend(["--parent", cur_id])
+                proc = _run_cli(db, *argv)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                env = json.loads(proc.stdout)["envelope"]
+                cur_id = env["id"]
+                trace_id = env["trace_id"]
+
+            # Hop 6 back to role:verifier must fail closed with exit 2 and dead-letter in trace
+            assert cur_id is not None
+            proc = _run_cli(
+                db,
+                "--json", "publish",
+                "--from", "cell:ws/actor-1",
+                "--to", "role:verifier",
+                "--kind", "task",
+                "--summary", "hop 5 ping-pong",
+                "--parent", cur_id,
+            )
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn("ping_pong_loop", proc.stderr)
+
+            tr = _run_cli(db, "--json", "trace", trace_id)
+            self.assertEqual(tr.returncode, 0, tr.stderr)
+            report = json.loads(tr.stdout)
+            self.assertEqual(report["dead_letters"], 1)
+            self.assertIn("ping_pong_loop", report["envelopes"][-1]["dead_letter_reason"])
+
 
 if __name__ == "__main__":
     unittest.main()

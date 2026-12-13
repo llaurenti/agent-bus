@@ -34,10 +34,18 @@ class FakeIdGen:
 
 def make_test_service(
     db_path: Path | str = ":memory:",
+    *,
+    ping_pong_window: int | None = None,
+    ping_pong_min_unique: int | None = None,
 ) -> tuple[BusService, SqliteWalStore, FakeClock, FakeIdGen]:
     store = SqliteWalStore(db_path)
     clock = FakeClock()
     id_gen = FakeIdGen()
+    kwargs: dict[str, int] = {}
+    if ping_pong_window is not None:
+        kwargs["ping_pong_window"] = ping_pong_window
+    if ping_pong_min_unique is not None:
+        kwargs["ping_pong_min_unique"] = ping_pong_min_unique
     svc = BusService(
         bus=store,
         discovery=store,
@@ -45,5 +53,6 @@ def make_test_service(
         sanitizer=RegexSanitizer(),
         clock=clock,
         id_gen=id_gen,
+        **kwargs,
     )
     return svc, store, clock, id_gen
