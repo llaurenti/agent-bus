@@ -319,6 +319,11 @@ class BusService:
             tokens_out=raw_telemetry.tokens_out,
             cost_usd=raw_telemetry.cost_usd,
             tool_calls=tuple(self._sanitizer.scrub(t.strip()) for t in raw_telemetry.tool_calls if t.strip()),
+            duration_ms=raw_telemetry.duration_ms,
+            tokens_thinking=raw_telemetry.tokens_thinking,
+            tokens_cache_read=raw_telemetry.tokens_cache_read,
+            thinking_summary=self._sanitizer.scrub(raw_telemetry.thinking_summary.strip())[:500],
+            thinking_uri=raw_telemetry.thinking_uri.strip(),
         )
 
         now_iso = format_utc_iso(self._clock.now())
@@ -592,4 +597,7 @@ class BusService:
             max_cost_usd=max_cost,
             actors=tuple(actors_seen),
             dead_letters=dead_letters,
+            total_duration_ms=sum(e.telemetry.duration_ms for e in envelopes),
+            total_tokens_thinking=sum(e.telemetry.tokens_thinking for e in envelopes),
+            total_tokens_cache_read=sum(e.telemetry.tokens_cache_read for e in envelopes),
         )

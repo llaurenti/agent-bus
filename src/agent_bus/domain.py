@@ -6,7 +6,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Literal
+from typing import Any, Literal
 
 AddressScheme = Literal["cell", "role", "topic"]
 EnvelopeKind = Literal[
@@ -284,14 +284,59 @@ class TelemetrySpec:
     tokens_out: int = 0
     cost_usd: float = 0.0
     tool_calls: tuple[str, ...] = ()
+    duration_ms: int = 0
+    tokens_thinking: int = 0
+    tokens_cache_read: int = 0
+    thinking_summary: str = ""
+    thinking_uri: str = ""
 
     def validate(self) -> None:
-        if isinstance(self.tokens_in, bool) or self.tokens_in < 0:
-            raise ValidationError("telemetry.tokens_in must be >= 0.")
-        if isinstance(self.tokens_out, bool) or self.tokens_out < 0:
-            raise ValidationError("telemetry.tokens_out must be >= 0.")
+        for name, val in (
+            ("tokens_in", self.tokens_in),
+            ("tokens_out", self.tokens_out),
+            ("duration_ms", self.duration_ms),
+            ("tokens_thinking", self.tokens_thinking),
+            ("tokens_cache_read", self.tokens_cache_read),
+        ):
+            if isinstance(val, bool) or val < 0:
+                raise ValidationError(f"telemetry.{name} must be >= 0.")
         if isinstance(self.cost_usd, bool) or self.cost_usd < 0.0:
             raise ValidationError("telemetry.cost_usd must be >= 0.0.")
+        if len(self.thinking_summary) > 500:
+            raise ValidationError("telemetry.thinking_summary must be <= 500 chars.")
+        if len(self.thinking_uri) > 512:
+            raise ValidationError("telemetry.thinking_uri must be <= 512 chars.")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "driver": self.driver,
+            "model": self.model,
+            "tokens_in": self.tokens_in,
+            "tokens_out": self.tokens_out,
+            "cost_usd": self.cost_usd,
+            "tool_calls": list(self.tool_calls),
+            "duration_ms": self.duration_ms,
+            "tokens_thinking": self.tokens_thinking,
+            "tokens_cache_read": self.tokens_cache_read,
+            "thinking_summary": self.thinking_summary,
+            "thinking_uri": self.thinking_uri,
+        }
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> TelemetrySpec:
+        return cls(
+            driver=str(raw.get("driver", "") or ""),
+            model=str(raw.get("model", "") or ""),
+            tokens_in=int(raw.get("tokens_in", 0) or 0),
+            tokens_out=int(raw.get("tokens_out", 0) or 0),
+            cost_usd=float(raw.get("cost_usd", 0.0) or 0.0),
+            tool_calls=tuple(str(x) for x in (raw.get("tool_calls") or ())),
+            duration_ms=int(raw.get("duration_ms", 0) or 0),
+            tokens_thinking=int(raw.get("tokens_thinking", 0) or 0),
+            tokens_cache_read=int(raw.get("tokens_cache_read", 0) or 0),
+            thinking_summary=str(raw.get("thinking_summary", "") or ""),
+            thinking_uri=str(raw.get("thinking_uri", "") or ""),
+        )
 
 
 @dataclass(frozen=True)
@@ -374,6 +419,9 @@ class TraceReport:
     max_cost_usd: float
     actors: tuple[str, ...]
     dead_letters: int
+    total_duration_ms: int = 0
+    total_tokens_thinking: int = 0
+    total_tokens_cache_read: int = 0
 
 
 def validate_ping_pong_config(window: int, min_unique: int) -> None:

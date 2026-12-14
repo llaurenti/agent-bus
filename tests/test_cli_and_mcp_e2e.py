@@ -487,6 +487,47 @@ class CliAndMcpE2ETests(unittest.TestCase):
             self.assertEqual(c1.returncode, 0, c1.stderr)
             self.assertEqual(json.loads(c1.stdout)["envelope"]["id"], e1)
 
+    def test_cli_telemetry_duration_and_thinking_roundtrip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "bus.sqlite"
+            secret = "sk-ant-" + "1234567890abcdefghijklmnop"
+            too_long = _run_cli(
+                db, "--json", "publish",
+                "--from", "cell:ws/exec", "--to", "role:verifier",
+                "--kind", "task", "--summary", "too long thinking",
+                "--thinking-summary", "x" * 501,
+            )
+            self.assertEqual(too_long.returncode, 2)
+
+            pub = _run_cli(
+                db, "--json", "publish",
+                "--from", "cell:ws/exec", "--to", "role:verifier",
+                "--kind", "task", "--summary", "done",
+                "--driver", "prompt", "--model", "gemini-4-neon-medium",
+                "--tokens-in", "1200", "--tokens-out", "350",
+                "--duration-ms", "4250", "--thinking-tokens", "900",
+                "--cache-read-tokens", "800",
+                "--thinking-summary", f"2 steps with secret {secret}",
+                "--thinking-uri", "file://var/artifacts/env_1-thinking.json#sha256=abcd",
+            )
+            self.assertEqual(pub.returncode, 0, pub.stderr)
+            env = json.loads(pub.stdout)["envelope"]
+            tel = env["telemetry"]
+            self.assertEqual(tel["duration_ms"], 4250)
+            self.assertEqual(tel["tokens_thinking"], 900)
+            self.assertEqual(tel["tokens_cache_read"], 800)
+            self.assertNotIn(secret, tel["thinking_summary"])
+            self.assertIn("[REDACTED:API_KEY]", tel["thinking_summary"])
+            self.assertLessEqual(len(tel["thinking_summary"]), 500)
+            self.assertEqual(tel["thinking_uri"], "file://var/artifacts/env_1-thinking.json#sha256=abcd")
+
+            tr = _run_cli(db, "--json", "trace", env["trace_id"])
+            self.assertEqual(tr.returncode, 0, tr.stderr)
+            report = json.loads(tr.stdout)
+            self.assertEqual(report["total_duration_ms"], 4250)
+            self.assertEqual(report["total_tokens_thinking"], 900)
+            self.assertEqual(report["total_tokens_cache_read"], 800)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -137,6 +137,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_pub.add_argument("--max-wall-seconds", type=int, default=0, help="Optional max wall seconds.")
     p_pub.add_argument("--tokens-in", type=int, default=0, help="Telemetry input tokens.")
     p_pub.add_argument("--tokens-out", type=int, default=0, help="Telemetry output tokens.")
+    p_pub.add_argument("--duration-ms", type=int, default=0, help="Telemetry duration in ms.")
+    p_pub.add_argument("--thinking-tokens", type=int, default=0, help="Telemetry thinking tokens.")
+    p_pub.add_argument("--cache-read-tokens", type=int, default=0, help="Telemetry cache-read tokens.")
+    p_pub.add_argument("--thinking-summary", default="", help="Scrubbed thinking summary (<= 500 chars).")
+    p_pub.add_argument("--thinking-uri", default="", help="Claim-Check URI to thinking trace artifact.")
     p_pub.add_argument("--cost-usd", type=float, default=0.0, help="Telemetry cost in USD.")
     p_pub.add_argument("--model", default="", help="Telemetry model label.")
     p_pub.add_argument("--driver", default="", help="Telemetry driver label.")
@@ -324,6 +329,11 @@ def main(argv: list[str] | None = None) -> int:
                     tokens_out=args.tokens_out,
                     cost_usd=args.cost_usd,
                     tool_calls=tuple(args.tools),
+                    duration_ms=args.duration_ms,
+                    tokens_thinking=args.thinking_tokens,
+                    tokens_cache_read=args.cache_read_tokens,
+                    thinking_summary=args.thinking_summary,
+                    thinking_uri=args.thinking_uri,
                 ),
                 fencing_resource=args.fencing_resource,
                 fencing_epoch=args.fencing_epoch,
@@ -416,7 +426,8 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             print(
                 f"Trace {report.trace_id}: {len(report.envelopes)} envelope(s) | "
-                f"tokens={report.total_tokens_in}in/{report.total_tokens_out}out | "
+                f"tokens={report.total_tokens_in}in/{report.total_tokens_out}out/{report.total_tokens_thinking}think | "
+                f"duration={report.total_duration_ms}ms | "
                 f"cost=${report.total_cost_usd:.6f} (cap=${report.max_cost_usd:.6f}) | "
                 f"dlq={report.dead_letters}"
             )

@@ -118,15 +118,7 @@ def _row_to_envelope(row: sqlite3.Row) -> Envelope:
         max_cost_usd=float(raw_budget.get("max_cost_usd", 0.0)),
         max_wall_seconds=int(raw_budget.get("max_wall_seconds", 0)),
     )
-    raw_tel = json.loads(row["telemetry_json"])
-    telemetry = TelemetrySpec(
-        driver=str(raw_tel.get("driver", "")),
-        model=str(raw_tel.get("model", "")),
-        tokens_in=int(raw_tel.get("tokens_in", 0)),
-        tokens_out=int(raw_tel.get("tokens_out", 0)),
-        cost_usd=float(raw_tel.get("cost_usd", 0.0)),
-        tool_calls=tuple(str(x) for x in raw_tel.get("tool_calls", [])),
-    )
+    telemetry = TelemetrySpec.from_dict(json.loads(row["telemetry_json"]))
     return Envelope(
         seq_id=int(row["seq_id"]),
         id=str(row["id"]),
@@ -232,16 +224,7 @@ class SqliteWalStore:
                 "max_wall_seconds": envelope.budget.max_wall_seconds,
             }
         )
-        telemetry_json = json.dumps(
-            {
-                "driver": envelope.telemetry.driver,
-                "model": envelope.telemetry.model,
-                "tokens_in": envelope.telemetry.tokens_in,
-                "tokens_out": envelope.telemetry.tokens_out,
-                "cost_usd": envelope.telemetry.cost_usd,
-                "tool_calls": list(envelope.telemetry.tool_calls),
-            }
-        )
+        telemetry_json = json.dumps(envelope.telemetry.to_dict())
         with self._write_tx() as cur:
             cur.execute(
                 """

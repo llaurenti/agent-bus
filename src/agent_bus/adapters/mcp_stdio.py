@@ -39,14 +39,7 @@ def envelope_to_dict(env: Envelope) -> dict[str, Any]:
             "max_cost_usd": env.budget.max_cost_usd,
             "max_wall_seconds": env.budget.max_wall_seconds,
         },
-        "telemetry": {
-            "driver": env.telemetry.driver,
-            "model": env.telemetry.model,
-            "tokens_in": env.telemetry.tokens_in,
-            "tokens_out": env.telemetry.tokens_out,
-            "cost_usd": env.telemetry.cost_usd,
-            "tool_calls": list(env.telemetry.tool_calls),
-        },
+        "telemetry": env.telemetry.to_dict(),
         "fencing_resource": env.fencing_resource,
         "fencing_epoch": env.fencing_epoch,
         "status": env.status,
@@ -100,6 +93,9 @@ def trace_to_dict(report: TraceReport) -> dict[str, Any]:
         "trace_id": report.trace_id,
         "total_tokens_in": report.total_tokens_in,
         "total_tokens_out": report.total_tokens_out,
+        "total_tokens_thinking": report.total_tokens_thinking,
+        "total_tokens_cache_read": report.total_tokens_cache_read,
+        "total_duration_ms": report.total_duration_ms,
         "total_cost_usd": report.total_cost_usd,
         "max_cost_usd": report.max_cost_usd,
         "actors": list(report.actors),
@@ -376,12 +372,7 @@ class McpStdioServer:
                 if isinstance(item, str):
                     uris.append(ContextUri(uri=item))
                 elif isinstance(item, dict):
-                    uris.append(
-                        ContextUri(
-                            uri=_opt_str(item, "uri"),
-                            sha256=_opt_str(item, "sha256"),
-                        )
-                    )
+                    uris.append(ContextUri(uri=_opt_str(item, "uri"), sha256=_opt_str(item, "sha256")))
                 else:
                     raise ValidationError("context_uris items must be URI strings or objects.")
             raw_tel = args.get("telemetry") or {}
@@ -394,11 +385,13 @@ class McpStdioServer:
                 tokens_out=_opt_int(raw_tel, "tokens_out", 0),
                 cost_usd=_opt_float(raw_tel, "cost_usd", 0.0),
                 tool_calls=tuple(str(x) for x in (raw_tel.get("tool_calls") or [])),
+                duration_ms=_opt_int(raw_tel, "duration_ms", 0),
+                tokens_thinking=_opt_int(raw_tel, "tokens_thinking", 0),
+                tokens_cache_read=_opt_int(raw_tel, "tokens_cache_read", 0),
+                thinking_summary=_opt_str(raw_tel, "thinking_summary"),
+                thinking_uri=_opt_str(raw_tel, "thinking_uri"),
             )
-            budget = BudgetSpec(
-                max_cost_usd=_opt_float(args, "max_cost_usd", 0.0),
-                max_wall_seconds=_opt_int(args, "max_wall_seconds", 0),
-            )
+            budget = BudgetSpec(max_cost_usd=_opt_float(args, "max_cost_usd", 0.0), max_wall_seconds=_opt_int(args, "max_wall_seconds", 0))
             env = self._service.publish(
                 from_actor=_opt_str(args, "from_actor"),
                 to=_opt_str(args, "to"),
