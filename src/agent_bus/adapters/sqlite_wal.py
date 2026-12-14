@@ -288,13 +288,8 @@ class SqliteWalStore:
         return _row_to_envelope(row) if row is not None else None
 
     def claim_next(
-        self,
-        *,
-        claimant: str,
-        capabilities: tuple[str, ...],
-        now_iso: str,
-        claim_expires_at: str,
-        include_direct: bool = True,
+        self, *, claimant: str, capabilities: tuple[str, ...], now_iso: str,
+        claim_expires_at: str, include_direct: bool = True, envelope_id: str | None = None,
     ) -> Envelope | None:
         targets: list[str] = []
         if include_direct and claimant.startswith("cell:"):
@@ -335,15 +330,15 @@ class SqliteWalStore:
                 (now_iso,),
             )
 
-            # 2. Claim oldest matching ready envelope
+            # 2. Claim oldest matching ready envelope (optionally filtered by envelope_id)
+            params: list[object] = list(targets)
+            id_sql = ""
+            if envelope_id:
+                id_sql = " AND id = ?"
+                params.append(envelope_id)
             row = cur.execute(
-                f"""
-                SELECT * FROM envelopes
-                WHERE status = 'ready' AND to_addr IN ({placeholders})
-                ORDER BY seq_id ASC
-                LIMIT 1
-                """,
-                tuple(targets),
+                f"SELECT * FROM envelopes WHERE status = 'ready' AND to_addr IN ({placeholders}){id_sql} ORDER BY seq_id ASC LIMIT 1",
+                tuple(params),
             ).fetchone()
             if row is None:
                 return None

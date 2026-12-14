@@ -456,6 +456,37 @@ class CliAndMcpE2ETests(unittest.TestCase):
             self.assertEqual(report["dead_letters"], 1)
             self.assertIn("ping_pong_loop", report["envelopes"][-1]["dead_letter_reason"])
 
+    def test_cli_claim_by_specific_envelope_id_out_of_order(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "bus.sqlite"
+            p1 = _run_cli(
+                db, "--json", "publish",
+                "--from", "cell:ws/w", "--to", "role:human.approver",
+                "--kind", "approval_req", "--summary", "first",
+            )
+            p2 = _run_cli(
+                db, "--json", "publish",
+                "--from", "cell:ws/w", "--to", "role:human.approver",
+                "--kind", "approval_req", "--summary", "second",
+            )
+            e1 = json.loads(p1.stdout)["envelope"]["id"]
+            e2 = json.loads(p2.stdout)["envelope"]["id"]
+
+            c2 = _run_cli(
+                db, "--json", "claim",
+                "--actor", "human:operator", "--role", "human.approver", "--id", e2,
+            )
+            self.assertEqual(c2.returncode, 0, c2.stderr)
+            self.assertEqual(json.loads(c2.stdout)["envelope"]["id"], e2)
+
+            # e1 remains ready and claimable
+            c1 = _run_cli(
+                db, "--json", "claim",
+                "--actor", "human:operator", "--role", "human.approver",
+            )
+            self.assertEqual(c1.returncode, 0, c1.stderr)
+            self.assertEqual(json.loads(c1.stdout)["envelope"]["id"], e1)
+
 
 if __name__ == "__main__":
     unittest.main()

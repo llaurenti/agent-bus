@@ -446,10 +446,12 @@ class BusService:
         capabilities: Sequence[str] | None = None,
         lease_seconds: int = 300,
         include_direct: bool = True,
+        envelope_id: str | None = None,
     ) -> Envelope | None:
         actor = parse_actor_id(claimant)
         if isinstance(lease_seconds, bool) or lease_seconds <= 0:
             raise ValidationError("lease_seconds must be a positive integer.")
+        target_id = envelope_id.strip() if isinstance(envelope_id, str) and envelope_id.strip() else None
 
         now = self._clock.now()
         now_iso = format_utc_iso(now)
@@ -474,6 +476,7 @@ class BusService:
             now_iso=now_iso,
             claim_expires_at=format_utc_iso(now + timedelta(seconds=lease_seconds)),
             include_direct=include_direct,
+            envelope_id=target_id,
         )
 
     def ack(self, *, envelope_id: str, claimant: str) -> Envelope:

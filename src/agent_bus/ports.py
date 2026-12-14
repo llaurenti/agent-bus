@@ -29,6 +29,7 @@ class BusStorePort(Protocol):
         now_iso: str,
         claim_expires_at: str,
         include_direct: bool = True,
+        envelope_id: str | None = None,
     ) -> Envelope | None: ...
 
     def ack(

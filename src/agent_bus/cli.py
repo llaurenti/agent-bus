@@ -150,6 +150,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_claim = sub.add_parser("claim", help="Atomically claim the next ready Envelope.")
     p_claim.add_argument("--actor", required=True, help="Claiming actor ID.")
     p_claim.add_argument("--role", dest="roles", action="append", default=[], help="Explicit capabilities (defaults to registered cell capabilities).")
+    p_claim.add_argument("--id", dest="envelope_id", default=None, help="Optional specific ready envelope ID to claim.")
     p_claim.add_argument("--lease-seconds", type=int, default=300, help="Consumer claim lease TTL.")
     _add_json_flag(p_claim)
 
@@ -339,6 +340,7 @@ def main(argv: list[str] | None = None) -> int:
                 claimant=args.actor,
                 capabilities=args.roles or None,
                 lease_seconds=args.lease_seconds,
+                envelope_id=args.envelope_id,
             )
             if as_json:
                 print(json.dumps({"envelope": envelope_to_dict(env) if env else None}, indent=2))
